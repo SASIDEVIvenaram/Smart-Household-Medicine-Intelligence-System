@@ -1,10 +1,6 @@
 # genai.py
-# Smart Household Medicine Intelligence System
-# GenAI + RAG Module (Groq LLaMA-3.3 + FAISS + HuggingFace Embeddings)
-#
-# Install:
-#   pip install langchain langchain-community langchain-groq
-#   pip install langchain-huggingface faiss-cpu sentence-transformers
+# MedGuard AI — GenAI + RAG Module
+# Knowledge base: Davis Drug Guide for Nurses + Curated Indian DB + 1mg
 
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
@@ -17,134 +13,91 @@ import json
 from datetime import datetime
 
 
-# ─────────────────────────────────────────────────────────────
-# Verified medical knowledge base (kept deliberately concise
-# to stay within model context window)
-# ─────────────────────────────────────────────────────────────
-MEDICINE_KNOWLEDGE = """
-MEDICINE SAFETY AND USAGE GUIDELINES
+FALLBACK_KNOWLEDGE = """
+MEDICINE SAFETY — FALLBACK KNOWLEDGE
+(Run build_knowledge.py to load the full Davis Drug Guide database)
 
-PANTOPRAZOLE (PAN, PANPLUS, PANTOCID, PANTOP):
-- Used for: Acid reflux, GERD, stomach ulcers, heartburn
-- Class: Proton pump inhibitor (PPI)
-- Safety: Generally safe; take 30 min before meals
-- Risks: Long-term use may reduce bone density and magnesium levels
-- Keep away from children
+PARACETAMOL (CROCIN, DOLO 650, CALPOL):
+- Used for: Fever, mild to moderate pain, headache
+- Safety: Safe at normal doses. Max 4g/day for adults
+- Risks: Severe liver damage in overdose. Avoid with alcohol
+- Storage: Below 25 degrees C, dry place
 
-PARACETAMOL (CROCIN, DOLO, CALPOL, TYLENOL):
-- Used for: Fever, mild-to-moderate pain, headache
-- Class: Analgesic and antipyretic
-- Safety: Safe at normal doses (500 mg–1 g per dose for adults)
-- Risks: Severe liver damage in overdose; do not exceed 4 g/day
-- Alcohol increases liver risk
+IBUPROFEN (BRUFEN, COMBIFLAM):
+- Used for: Pain, fever, inflammation
+- Safety: Take with food. Short-term use only
+- Risks: Stomach ulcers, kidney stress. Avoid in asthma
 
-AMOXICILLIN:
-- Used for: Bacterial infections (ear, throat, urinary, skin)
-- Class: Antibiotic – Penicillin group
-- Safety: Prescription only; complete the full course
-- Risks: Allergic reactions (rash, anaphylaxis in rare cases)
-- Never self-medicate with antibiotics
+CAMYLOFIN + PARACETAMOL (ANAFORTAN):
+- Used for: Abdominal cramps, spasms, pain relief
+- Safety: Prescription only
+- Risks: Dry mouth, blurred vision, urinary retention
 
-AZITHROMYCIN (AZEE, ZITHROMAX):
-- Used for: Respiratory infections, skin and soft-tissue infections
-- Class: Antibiotic – Macrolide group
-- Safety: Prescription only; short 3–5 day courses
-- Risks: QT interval prolongation (heart rhythm) in rare cases
-- Inform doctor of existing heart conditions
+CIPCAL XT (CALCIUM + VITAMIN D3 + METHYLFOLATE):
+- Used for: Calcium deficiency, bone health, nerve function
+- Safety: Take with food. Safe for most people
+- Risks: Excess causes constipation, kidney stones
 
-CETIRIZINE (ZYRTEC, ALERID, CETZINE):
-- Used for: Allergies, hay fever, urticaria (hives), itching
-- Class: Second-generation antihistamine
-- Safety: Generally safe; may cause mild drowsiness
-- Avoid driving or operating machinery
+AMOXICILLIN / AUGMENTIN:
+- Used for: Bacterial infections
+- Safety: PRESCRIPTION ONLY. Complete the full course
+- Risks: Allergic reactions. Never self-medicate
 
-METFORMIN (GLUCOPHAGE, GLYCOMET):
-- Used for: Type 2 diabetes management
-- Class: Biguanide antidiabetic
-- Safety: Prescription only; take with food to reduce GI side effects
-- Risks: Lactic acidosis (rare); avoid in kidney disease
+PANTOPRAZOLE (PAN, PANTOCID):
+- Used for: Acid reflux, GERD, stomach ulcers
+- Safety: Take 30 min before meals
+- Risks: Long-term use reduces B12 and magnesium
 
-ATORVASTATIN (LIPITOR, ATORVA, TONACT):
-- Used for: High cholesterol (hyperlipidaemia)
-- Class: Statin
-- Safety: Prescription only; best taken at bedtime
-- Risks: Muscle pain/weakness (myopathy); report unexplained muscle aches
-
-GENERAL EXPIRY DATE RULES:
+GENERAL RULES:
 - NEVER use medicines past their expiry date
-- Expired medicines may lose potency or become chemically harmful
-- Liquid medicines degrade faster than tablets or capsules
-- Partially used strips should be checked individually
-- Store at room temperature below 25 °C, away from sunlight and humidity
-- Refrigerate insulin, vaccines, and biologicals (2–8 °C)
-
-CHILD SAFETY:
-- Lock ALL medicines away from children at all times
-- Iron/ferrous tablets are highly toxic to children even in small amounts
-- Never call medicine "candy" to a child
-- Common poisonings: paracetamol, iron, sleeping pills, heart medicines
-
-ANTIBIOTIC STEWARDSHIP:
-- Never share prescription antibiotics with others
-- Do not stop antibiotics early even if feeling better
-- Antibiotic resistance is a global health emergency
-- Self-medication with antibiotics can be life-threatening
-
-PRESCRIPTION RULES:
-- Do not reuse old prescriptions without consulting a doctor
-- Do not share prescription medicines (e.g., antihypertensives, antidiabetics)
-
-SAFE DISPOSAL:
-- Return expired or unused medicines to a pharmacy disposal bin
-- Do NOT flush medicines down the toilet
-- Do NOT crush and throw in household bin
+- Keep ALL medicines locked away from children
+- Never share prescription medicines
+- Store below 25 degrees C away from sunlight and moisture
 """
 
 
 class MedicineRAG:
     """
-    Retrieval-Augmented Generation system for medicine safety.
-    - Embeddings: sentence-transformers/all-MiniLM-L6-v2 (free, local)
-    - Vector DB:  FAISS (free, local)
-    - LLM:        Groq llama-3.3-70b-versatile (free tier)
+    RAG-powered medicine safety assistant.
+    Conversational, helpful, not robotic or over-cautious.
     """
 
     def __init__(self, api_key: str):
         print("🤖 Initialising MedicineRAG…")
 
-        # Embeddings
         self.embeddings = HuggingFaceEmbeddings(
             model_name="sentence-transformers/all-MiniLM-L6-v2"
         )
 
-        # LLM via Groq
         self.llm = ChatGroq(
             api_key=api_key,
             model_name="llama-3.3-70b-versatile",
-            temperature=0.3,
+            temperature=0.4,
         )
 
-        # Chat history (in-memory, last N turns)
         self.chat_history: list = []
-
-        # Persistent medicine scan log
         self.medicine_log: list[dict] = self._load_log()
+        self.current_user: str = "there"
 
-        # Vector store
         if os.path.exists("vectorstore"):
-            print("📚 Loading existing knowledge base from disk…")
+            print("📚 Loading knowledge base (Davis Drug Guide + Indian DB)…")
             self.vectorstore = FAISS.load_local(
                 "vectorstore",
                 self.embeddings,
                 allow_dangerous_deserialization=True,
             )
+            manifest_path = "knowledge/manifest.json"
+            if os.path.exists(manifest_path):
+                with open(manifest_path, "r") as f:
+                    m = json.load(f)
+                print(f"   📦 {m.get('total_chunks', '?')} chunks | "
+                      f"Built: {m.get('built_at', '?')[:10]}")
         else:
-            print("📚 Building knowledge base (first run)…")
-            self.vectorstore = self._build_vectorstore()
+            print("📚 No vectorstore found — building fallback…")
+            print("   ⚠️  Run build_knowledge.py to load the full Davis Drug Guide!")
+            self.vectorstore = self._build_fallback_vectorstore()
 
-    # ─────────────────────────────────────────
-    # Medicine log (persistent JSON)
-    # ─────────────────────────────────────────
+    # ── Medicine log ──────────────────────────────────────────
 
     @staticmethod
     def _log_path() -> str:
@@ -153,181 +106,218 @@ class MedicineRAG:
     def _load_log(self) -> list[dict]:
         path = self._log_path()
         if os.path.exists(path):
-            with open(path, "r") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
         return []
 
     def _save_log(self) -> None:
-        with open(self._log_path(), "w") as f:
+        with open(self._log_path(), "w", encoding="utf-8") as f:
             json.dump(self.medicine_log, f, indent=2)
 
-    def add_to_log(
-        self, medicine_name: str, expiry_status: str, safety_report: str
-    ) -> None:
+    def add_to_log(self, medicine_name, expiry_status, safety_report, user_name=""):
         entry = {
             "date_scanned": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "medicine":     medicine_name,
             "expiry":       expiry_status,
             "report":       safety_report,
+            "scanned_by":   user_name or self.current_user,
         }
         self.medicine_log.append(entry)
         self._save_log()
-        print(f"💾 Saved to medicine log: {medicine_name}")
+        print(f"💾 Saved: {medicine_name} (by {entry['scanned_by']})")
 
     def get_log_summary(self) -> str:
         if not self.medicine_log:
             return "No medicines scanned yet."
-        summary = "Previously scanned medicines (most recent 10):\n"
+        summary = "Previously scanned medicines:\n"
         for entry in self.medicine_log[-10:]:
-            summary += (
-                f"  • {entry['date_scanned']}: "
-                f"{entry['medicine']} → {entry['expiry']}\n"
-            )
+            by = f" by {entry.get('scanned_by','')}" if entry.get("scanned_by") else ""
+            summary += f"  - {entry['date_scanned']}{by}: {entry['medicine']} -> {entry['expiry']}\n"
         return summary
 
-    # ─────────────────────────────────────────
-    # Knowledge base
-    # ─────────────────────────────────────────
+    # ── Fallback vectorstore ──────────────────────────────────
 
-    def _build_vectorstore(self) -> FAISS:
+    def _build_fallback_vectorstore(self) -> FAISS:
         os.makedirs("knowledge", exist_ok=True)
-        with open("knowledge/medicine_safety.txt", "w") as f:
-            f.write(MEDICINE_KNOWLEDGE)
-
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=500, chunk_overlap=60
-        )
-        chunks = splitter.create_documents([MEDICINE_KNOWLEDGE])
-        store = FAISS.from_documents(chunks, self.embeddings)
+        with open("knowledge/fallback.txt", "w", encoding="utf-8") as f:
+            f.write(FALLBACK_KNOWLEDGE)
+        splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=60)
+        chunks   = splitter.create_documents([FALLBACK_KNOWLEDGE])
+        store    = FAISS.from_documents(chunks, self.embeddings)
         store.save_local("vectorstore")
-        print(f"✅ Knowledge base built with {len(chunks)} chunks.")
+        print(f"✅ Fallback built with {len(chunks)} chunks.")
         return store
 
-    def _retrieve_context(self, query: str, k: int = 4) -> str:
+    # ── RAG retrieval ─────────────────────────────────────────
+
+    def _retrieve_context(self, query: str, k: int = 6) -> str:
         retriever = self.vectorstore.as_retriever(search_kwargs={"k": k})
-        docs = retriever.invoke(query)
-        return "\n".join(doc.page_content for doc in docs)
+        docs      = retriever.invoke(query)
+        parts = []
+        for doc in docs:
+            source = doc.metadata.get("source", "knowledge base")
+            parts.append(f"[{source}]\n{doc.page_content}")
+        return "\n\n".join(parts)
 
-    # ─────────────────────────────────────────
-    # Analyse a scanned medicine
-    # ─────────────────────────────────────────
+    # ── Analyse scanned medicine ──────────────────────────────
 
-    def analyze(
-        self,
-        all_ocr_texts: dict[str, str],
-        expiry_status: str,
-        warnings: list[str],
-    ) -> str:
-        """Generate a safety report after a scan."""
+    def analyze(self, all_ocr_texts, expiry_status, warnings, user_name="") -> str:
+
+        if user_name:
+            self.current_user = user_name
+        user = self.current_user
 
         ocr_combined = "\n".join(
             f"[{angle}]: {text}" for angle, text in all_ocr_texts.items()
         )
-        context     = self._retrieve_context(f"medicine safety {ocr_combined[:120]}")
-        log_summary = self.get_log_summary()
+
+        search_query = f"medicine safety side effects uses storage {ocr_combined[:200]}"
+        context      = self._retrieve_context(search_query, k=6)
+        log_summary  = self.get_log_summary()
 
         prompt = ChatPromptTemplate.from_template("""
-You are a personal medicine safety assistant for a household user.
-Use ONLY the verified knowledge provided below. Do NOT invent information.
+You are MedGuard AI — a friendly, knowledgeable medicine safety assistant talking
+with {user_name}. You speak like a helpful, informed friend — not like a warning label.
 
-=== VERIFIED MEDICAL KNOWLEDGE ===
+Your knowledge is from the Davis Drug Guide for Nurses (11th edition) and a
+verified Indian medicine database. Always use plain simple English.
+Use Indian brand names where possible (Crocin, Dolo, Augmentin, Atorva, etc.)
+
+=== KNOWLEDGE BASE (Davis Drug Guide + Indian DB) ===
 {context}
 
-=== USER'S MEDICINE SCAN HISTORY ===
+=== {user_name}'s SCAN HISTORY ===
 {log_summary}
 
-=== OCR RESULTS (4 rotations) ===
+=== OCR TEXT FROM THE MEDICINE STRIP ===
 {ocr_combined}
 
-=== EXPIRY STATUS ===
+=== EXPIRY STATUS (calculated from OCR date) ===
 {expiry_status}
 
-=== RULE-BASED SAFETY WARNINGS ===
+=== RULE-BASED SAFETY FLAGS ===
 {warnings}
 
-Please produce a concise safety report with exactly these 6 sections:
+---
+Write a scan report for {user_name} with these 6 sections.
+Be natural and conversational — like a knowledgeable friend explaining it:
 
-1. MEDICINE NAME: Identify from OCR text
-2. WHAT IT IS USED FOR: Simple 1-sentence explanation
-3. SAFETY STATUS: Safe / Expired / Warning — and why
-4. RISKS TO KNOW: Key risks or side effects to be aware of
-5. STORAGE TIP: How and where to store this medicine
-6. ACTION: What the user should do right now
+1. MEDICINE NAME: Name + common Indian brand names
 
-Rules:
-- Do NOT recommend dosages
-- Do NOT provide medical diagnosis
-- Be simple and clear for a non-medical household user
-- Maximum 200 words total
-- Friendly, helpful tone
+2. WHAT IT IS USED FOR: What does this medicine actually do? 
+   Be specific and helpful. e.g. "This is the tablet people 
+   commonly take for fever and body pain — like during a cold or flu."
+
+3. SAFETY STATUS:
+   - If EXPIRED: Clearly say it's expired and NOT safe to use.
+   - If NOT EXPIRED: Say it's fine to use. Don't over-warn.
+     e.g. "You can take this — it's a very common medicine."
+   - If expiry date seems wrong or OCR misread it, say so honestly.
+
+4. SIDE EFFECTS TO KNOW: List ALL relevant side effects from the 
+   knowledge base — be thorough here. Don't just say "a few risks."
+   Include both common and rare ones in simple language.
+   Also mention: if someone has diabetes / kidney disease / liver 
+   disease / heart problems / is pregnant — should they be careful?
+
+5. STORAGE TIP: Simple practical advice for storing at home.
+
+6. ACTION FOR {user_name}: 
+   - If safe: "You can take this for [use]. If you have [condition], 
+     check with your doctor first."
+   - If expired: "Please don't use this — dispose of it safely."
+   - Always mention when a doctor should be consulted.
+
+Tone rules:
+- Talk TO {user_name} directly, mention their name naturally once or twice
+- DO NOT repeat expiry warnings more than once
+- DO NOT be preachy or over-cautious for non-expired medicines  
+- DO NOT recommend specific dosages
+- Be like a smart friend who knows medicine — helpful, clear, honest
+- Max 280 words
 """)
 
         chain    = prompt | self.llm
         response = chain.invoke({
+            "user_name":     user,
             "context":       context,
             "log_summary":   log_summary,
             "ocr_combined":  ocr_combined,
             "expiry_status": expiry_status,
-            "warnings":      "\n".join(warnings),
+            "warnings":      "\n".join(warnings) if warnings else "None",
         })
 
         report = response.content
 
-        # Extract medicine name for log
         medicine_name = "Unknown"
         for line in report.splitlines():
             if "MEDICINE NAME" in line.upper() and ":" in line:
                 medicine_name = line.split(":", 1)[-1].strip()
                 break
 
-        self.add_to_log(medicine_name, expiry_status, report)
+        self.add_to_log(medicine_name, expiry_status, report, user)
         self.chat_history.append(AIMessage(content=report))
 
         return report
 
-    # ─────────────────────────────────────────
-    # Chat with memory
-    # ─────────────────────────────────────────
+    # ── Chat ──────────────────────────────────────────────────
 
-    def chat(self, user_message: str) -> str:
-        """Interactive chatbot with conversation + scan history memory."""
+    def chat(self, user_message: str, user_name: str = "") -> str:
 
-        context     = self._retrieve_context(user_message, k=3)
+        if user_name:
+            self.current_user = user_name
+        user = self.current_user
+
+        context     = self._retrieve_context(user_message, k=5)
         log_summary = self.get_log_summary()
 
-        # Last 6 turns
         history_str = ""
-        for msg in self.chat_history[-6:]:
+        for msg in self.chat_history[-8:]:
             if isinstance(msg, HumanMessage):
-                history_str += f"User: {msg.content}\n"
+                history_str += f"{user}: {msg.content}\n"
             elif isinstance(msg, AIMessage):
-                history_str += f"Assistant: {msg.content}\n"
+                history_str += f"MedGuard AI: {msg.content}\n"
 
         prompt = ChatPromptTemplate.from_template("""
-You are a helpful personal medicine safety chatbot.
-You remember all medicines the user has scanned before.
-Answer questions using verified knowledge only.
+You are MedGuard AI — a helpful, friendly medicine safety chatbot talking with {user_name}.
+You speak like a knowledgeable friend, not a robot or a warning label.
 
-=== VERIFIED MEDICAL KNOWLEDGE ===
+Knowledge source: Davis Drug Guide for Nurses (11th ed.) + Indian medicine database.
+Always use plain English. Use Indian brand names where possible.
+
+=== KNOWLEDGE BASE ===
 {context}
 
-=== USER'S SCANNED MEDICINE HISTORY ===
+=== {user_name}'s SCAN HISTORY ===
 {log_summary}
 
-=== CONVERSATION HISTORY ===
+=== CONVERSATION SO FAR ===
 {history}
 
-User: {question}
+{user_name}: {question}
 
-Rules:
-- Reference scan history where relevant
-- Do NOT give dosage or diagnosis
-- Safety awareness only
-- Friendly and concise (max 150 words)
+How to respond:
+- Be natural and conversational — like texting a knowledgeable friend
+- Answer the actual question asked, directly and helpfully
+- If they ask what the knowledge base contains — tell them specifically
+  what medicines and topics are covered
+- If they ask about a medicine's side effects — list ALL of them properly
+- If they correct you (e.g. "the expiry is actually 2026") — acknowledge
+  it, update your understanding, and give appropriate advice
+- If a medicine is NOT expired — say it's okay to use, don't keep warning
+- If someone has a health condition (diabetes, kidney issues, etc.) —
+  mention relevant precautions naturally, not as a lecture
+- Reference their scan history when it's relevant and helpful
+- Do NOT give specific dosage advice
+- Do NOT repeat the same warning over and over
+- If you don't know something — say so honestly
+- Keep it under 180 words unless a detailed list is needed
+- Sound like a person, not a medical disclaimer
 """)
 
         chain    = prompt | self.llm
         response = chain.invoke({
+            "user_name":   user,
             "context":     context,
             "log_summary": log_summary,
             "history":     history_str,

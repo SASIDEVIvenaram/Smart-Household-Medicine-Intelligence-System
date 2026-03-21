@@ -90,48 +90,78 @@ class MedicineOCR:
     def extract_expiry(self, text: str) -> str | None:
         """
         Extract expiry date from OCR text using multiple regex patterns.
-        Handles common formats: MM/YYYY, MM-YYYY, DD/MM/YYYY, Mon YYYY, etc.
+        Handles: EXP JUL 2018 / EXP.JUL.2018 / 07/2018 / JUL 2018 etc.
         """
+        # Normalise dots/slashes around common separators
+        cleaned = re.sub(r'\.', ' ', text)  # replace all dots with spaces
+        cleaned = re.sub(r'\s+', ' ', cleaned).upper()
+
         patterns = [
-            # Labelled patterns (highest priority)
+            # EXP JUL 2018 / EXPIRY JUL 2018 / USE BEFORE JUL 2018
             r'(?:EXP(?:IRY)?|EXPIRATION|USE\s+BEFORE|BEST\s+BEFORE)'
-            r'[:\s.]*(\d{1,2}[\/\-\.]\d{4})',
+            r'[\s:]*([A-Z]{3}[\s]\d{4})',
+
+            # EXP 07/2018 or EXP 07-2018
             r'(?:EXP(?:IRY)?|EXPIRATION|USE\s+BEFORE|BEST\s+BEFORE)'
-            r'[:\s.]*([A-Za-z]{3,9}[\s\-]\d{4})',
+            r'[\s:]*(\d{1,2}[\/\-]\d{4})',
+
+            # EXP 07/18
             r'(?:EXP(?:IRY)?|EXPIRATION|USE\s+BEFORE|BEST\s+BEFORE)'
-            r'[:\s.]*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})',
-            # Unlabelled patterns
+            r'[\s:]*(\d{1,2}[\/\-]\d{2})\b',
+
+            # EXP DD/MM/YYYY
+            r'(?:EXP(?:IRY)?|EXPIRATION|USE\s+BEFORE|BEST\s+BEFORE)'
+            r'[\s:]*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})',
+
+            # Standalone: JUL 2018 (3-letter month + 4-digit year)
+            r'\b([A-Z]{3}\s\d{4})\b',
+
+            # Standalone: 07/2018 or 07-2018
             r'\b(\d{2}[\/\-]\d{4})\b',
-            r'\b(\d{2}[\/\-]\d{2}[\/\-]\d{4})\b',
-            r'\b([A-Za-z]{3,9}[\s]\d{4})\b',
+
+            # Standalone: 07/18
+            r'\b(\d{2}[\/\-]\d{2})\b',
         ]
+
         for pattern in patterns:
-            match = re.search(pattern, text, re.IGNORECASE)
+            match = re.search(pattern, cleaned, re.IGNORECASE)
             if match:
                 return match.group(1).strip()
         return None
 
+
     def check_expiry_status(self, expiry_str: str | None) -> str:
         """
-        Parse expiry string and return a human-readable status:
-        ❌ EXPIRED / ⚠️ Expiring Soon / ✅ SAFE / ⚠️ Not Found
+        Parse expiry string and return a human-readable status.
         """
         if not expiry_str:
             return "⚠️ Expiry date not found"
 
         now = datetime.today()
+
+        # Normalise to uppercase for month abbreviation matching
+        expiry_str = expiry_str.strip().upper()
+
         formats = [
-            "%m/%Y", "%m-%Y",
-            "%d/%m/%Y", "%d-%m-%Y",
-            "%b %Y", "%B %Y",
-            "%Y/%m", "%Y-%m",
+            "%b %Y",        # JUL 2018  (Python handles uppercase too)
+            "%B %Y",        # JULY 2018
+            "%m/%Y",        # 07/2018
+            "%m-%Y",        # 07-2018
+            "%m/%y",        # 07/18
+            "%m-%y",        # 07-18
+            "%d/%m/%Y",     # 15/07/2018
+            "%d-%m-%Y",     # 15-07-2018
+            "%d/%m/%y",     # 15/07/18
+            "%Y/%m",        # 2018/07
+            "%Y-%m",        # 2018-07
         ]
+
         for fmt in formats:
             try:
                 expiry = datetime.strptime(expiry_str, fmt)
                 days_left = (expiry - now).days
                 if days_left < 0:
-                    return "❌ EXPIRED"
+                    return f"❌ EXPIRED — expired {abs(days_left)} days ago"
                 elif days_left <= 90:
                     return f"⚠️ Expiring Soon — {days_left} days left"
                 else:
@@ -139,4 +169,4 @@ class MedicineOCR:
             except ValueError:
                 continue
 
-        return "⚠️ Could not parse expiry date"
+        return f"⚠️ Could not parse expiry date: {expiry_str}"

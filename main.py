@@ -34,7 +34,7 @@ from genai         import MedicineRAG
 # ──────────────────────────────────────────────────────────────
 # ⚠️  Set your Groq API key here or via environment variable
 # ──────────────────────────────────────────────────────────────
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "gsk_YOUR_GROQ_API_KEY_HERE")
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "GROQ_API_KEY")
 
 YOLO_MODEL_PATH = (
     "runs/content/runs/detect/medicine_detection/"
