@@ -10,7 +10,6 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.messages import HumanMessage, AIMessage
 import os
 import json
-from datetime import datetime
 
 
 FALLBACK_KNOWLEDGE = """
@@ -48,6 +47,17 @@ PANTOPRAZOLE (PAN, PANTOCID):
 - Safety: Take 30 min before meals
 - Risks: Long-term use reduces B12 and magnesium
 
+CIMETIDINE (HISTAC, CIMETAG, CIMET):
+- Used for: Peptic ulcers, GERD, excess stomach acid, heartburn
+- Safety: Available OTC for short-term use. Prescription for long-term
+- Risks: Headache, dizziness, diarrhoea, dry mouth. Interacts with Metformin
+- Storage: Below 25 degrees C, away from moisture
+
+METFORMIN (GLYCOMET, GLUCOPHAGE, GLUMETZA):
+- Used for: Type 2 Diabetes, PCOD/PCOS (off-label)
+- Safety: Take with meals to reduce stomach upset
+- Risks: Nausea, diarrhoea, lactic acidosis (rare). Avoid alcohol
+
 GENERAL RULES:
 - NEVER use medicines past their expiry date
 - Keep ALL medicines locked away from children
@@ -55,15 +65,41 @@ GENERAL RULES:
 - Store below 25 degrees C away from sunlight and moisture
 """
 
+INDIAN_BRANDS_HINT = """
+Common Indian brand names reference:
+- Cimetidine: Histac, Cimetag, Cimet, Tagamet
+- Metformin: Glycomet, Glucophage, Glumetza, Obimet
+- Paracetamol: Crocin, Dolo 650, Calpol, Metacin
+- Ibuprofen: Brufen, Combiflam, Ibugesic
+- Omeprazole: Omez, Ocid, Prilosec
+- Pantoprazole: Pan, Pantocid, Pantop
+- Azithromycin: Azithral, Zithromax, Azee
+- Amoxicillin: Mox, Novamox, Amoxil
+- Cetirizine: Cetzine, Alerid, Zyrtec
+- Atorvastatin: Atorva, Lipitor, Storvas
+- Amlodipine: Amlodac, Amlong, Norvasc
+- Ranitidine: Zinetac, Aciloc, Rantac
+- Domperidone: Domstal, Motilium, Vomistop
+- Ondansetron: Emeset, Zofran, Ondem
+- Levocetirizine: Levocet, Xyzal, L-Cet
+- Diclofenac: Voveran, Voltaren, Diclonac
+- Tramadol: Tramazac, Ultracet, Contramal
+- Montelukast: Montair, Singulair, Telekast
+"""
+
 
 class MedicineRAG:
     """
     RAG-powered medicine safety assistant.
     Conversational, helpful, not robotic or over-cautious.
+
+    NOTE: medicine_log.json is NO LONGER used.
+    All scan storage is handled by database.py (SQLite).
+    User context is passed in via user_context string.
     """
 
     def __init__(self, api_key: str):
-        print("🤖 Initialising MedicineRAG…")
+        print("Initialising MedicineRAG...")
 
         self.embeddings = HuggingFaceEmbeddings(
             model_name="sentence-transformers/all-MiniLM-L6-v2"
@@ -76,11 +112,10 @@ class MedicineRAG:
         )
 
         self.chat_history: list = []
-        self.medicine_log: list[dict] = self._load_log()
-        self.current_user: str = "there"
+        self.current_user: str  = "there"
 
         if os.path.exists("vectorstore"):
-            print("📚 Loading knowledge base (Davis Drug Guide + Indian DB)…")
+            print("Loading knowledge base (Davis Drug Guide + Indian DB)...")
             self.vectorstore = FAISS.load_local(
                 "vectorstore",
                 self.embeddings,
@@ -90,50 +125,12 @@ class MedicineRAG:
             if os.path.exists(manifest_path):
                 with open(manifest_path, "r") as f:
                     m = json.load(f)
-                print(f"   📦 {m.get('total_chunks', '?')} chunks | "
+                print(f"   {m.get('total_chunks', '?')} chunks | "
                       f"Built: {m.get('built_at', '?')[:10]}")
         else:
-            print("📚 No vectorstore found — building fallback…")
-            print("   ⚠️  Run build_knowledge.py to load the full Davis Drug Guide!")
+            print("No vectorstore found — building fallback...")
+            print("   Run build_knowledge.py to load the full Davis Drug Guide!")
             self.vectorstore = self._build_fallback_vectorstore()
-
-    # ── Medicine log ──────────────────────────────────────────
-
-    @staticmethod
-    def _log_path() -> str:
-        return "medicine_log.json"
-
-    def _load_log(self) -> list[dict]:
-        path = self._log_path()
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        return []
-
-    def _save_log(self) -> None:
-        with open(self._log_path(), "w", encoding="utf-8") as f:
-            json.dump(self.medicine_log, f, indent=2)
-
-    def add_to_log(self, medicine_name, expiry_status, safety_report, user_name=""):
-        entry = {
-            "date_scanned": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "medicine":     medicine_name,
-            "expiry":       expiry_status,
-            "report":       safety_report,
-            "scanned_by":   user_name or self.current_user,
-        }
-        self.medicine_log.append(entry)
-        self._save_log()
-        print(f"💾 Saved: {medicine_name} (by {entry['scanned_by']})")
-
-    def get_log_summary(self) -> str:
-        if not self.medicine_log:
-            return "No medicines scanned yet."
-        summary = "Previously scanned medicines:\n"
-        for entry in self.medicine_log[-10:]:
-            by = f" by {entry.get('scanned_by','')}" if entry.get("scanned_by") else ""
-            summary += f"  - {entry['date_scanned']}{by}: {entry['medicine']} -> {entry['expiry']}\n"
-        return summary
 
     # ── Fallback vectorstore ──────────────────────────────────
 
@@ -145,7 +142,7 @@ class MedicineRAG:
         chunks   = splitter.create_documents([FALLBACK_KNOWLEDGE])
         store    = FAISS.from_documents(chunks, self.embeddings)
         store.save_local("vectorstore")
-        print(f"✅ Fallback built with {len(chunks)} chunks.")
+        print(f"Fallback built with {len(chunks)} chunks.")
         return store
 
     # ── RAG retrieval ─────────────────────────────────────────
@@ -161,8 +158,8 @@ class MedicineRAG:
 
     # ── Analyse scanned medicine ──────────────────────────────
 
-    def analyze(self, all_ocr_texts, expiry_status, warnings, user_name="") -> str:
-
+    def analyze(self, all_ocr_texts, expiry_status, warnings,
+                user_name: str = "", user_context: str = "") -> str:
         if user_name:
             self.current_user = user_name
         user = self.current_user
@@ -173,103 +170,78 @@ class MedicineRAG:
 
         search_query = f"medicine safety side effects uses storage {ocr_combined[:200]}"
         context      = self._retrieve_context(search_query, k=6)
-        log_summary  = self.get_log_summary()
 
-        prompt = ChatPromptTemplate.from_template("""
-You are MedGuard AI — a friendly, knowledgeable medicine safety assistant talking
-with {user_name}. You speak like a helpful, informed friend — not like a warning label.
+        patient_context = user_context if user_context else (
+            "No health profile on record for this patient."
+        )
 
-Your knowledge is from the Davis Drug Guide for Nurses (11th edition) and a
-verified Indian medicine database. Always use plain simple English.
-Use Indian brand names where possible (Crocin, Dolo, Augmentin, Atorva, etc.)
+        system = (
+            "You are MedGuard AI — a direct, knowledgeable medicine safety assistant "
+            "talking with {user_name}. You speak like a smart, caring friend who knows "
+            "medicine — not a warning label, not a robot.\n\n"
+            "STRICT RULES:\n"
+            "- Say 'consult your doctor' MAXIMUM ONCE in the entire report.\n"
+            "- If medicine is NOT expired — state clearly it is safe to use. Do not hedge.\n"
+            "- Give real, specific, useful information. Not vague warnings.\n"
+            "- NEVER show raw OCR text, rotation labels, or technical extraction details.\n\n"
+            "INDIAN BRAND NAMES REFERENCE:\n{brands_hint}\n\n"
+            "=== KNOWLEDGE BASE ===\n{context}\n\n"
+            "=== PATIENT HEALTH PROFILE & SCAN HISTORY ===\n{patient_context}\n\n"
+            "=== OCR TEXT FROM MEDICINE STRIP ===\n{ocr_combined}\n\n"
+            "=== EXPIRY STATUS ===\n{expiry_status}\n\n"
+            "=== SAFETY FLAGS ===\n{warnings}\n\n"
+            "---\n"
+            "Write a personalised medicine report for {user_name} with exactly these 6 sections:\n\n"
+            "1. MEDICINE NAME\n"
+            "   Generic name + Indian brand names from the reference above.\n"
+            "   e.g. 'Cimetidine — sold in India as Histac, Cimetag, Cimet'\n\n"
+            "2. WHAT IT IS USED FOR\n"
+            "   2-3 clear sentences. Be specific about what condition this treats.\n\n"
+            "3. SAFETY STATUS\n"
+            "   ONE sentence only. Expired / Safe / Unknown expiry.\n"
+            "   Do NOT repeat expiry anywhere else.\n\n"
+            "4. SIDE EFFECTS TO KNOW\n"
+            "   All known side effects in plain language — common and rare.\n"
+            "   Then check {user_name}'s profile and call out any patient-specific risks.\n\n"
+            "5. STORAGE TIP\n"
+            "   1-2 sentences of practical home storage advice.\n\n"
+            "6. WHAT {user_name} SHOULD DO\n"
+            "   Direct, actionable advice. Tell them when and how they can use it.\n"
+            "   Mention ONE specific interaction from their profile if relevant.\n"
+            "   If a doctor visit is genuinely needed, say it ONCE — only here.\n\n"
+            "Tone: Warm, direct, helpful. Like a friend who studied medicine.\n"
+            "Max 320 words total."
+        )
 
-=== KNOWLEDGE BASE (Davis Drug Guide + Indian DB) ===
-{context}
-
-=== {user_name}'s SCAN HISTORY ===
-{log_summary}
-
-=== OCR TEXT FROM THE MEDICINE STRIP ===
-{ocr_combined}
-
-=== EXPIRY STATUS (calculated from OCR date) ===
-{expiry_status}
-
-=== RULE-BASED SAFETY FLAGS ===
-{warnings}
-
----
-Write a scan report for {user_name} with these 6 sections.
-Be natural and conversational — like a knowledgeable friend explaining it:
-
-1. MEDICINE NAME: Name + common Indian brand names
-
-2. WHAT IT IS USED FOR: What does this medicine actually do? 
-   Be specific and helpful. e.g. "This is the tablet people 
-   commonly take for fever and body pain — like during a cold or flu."
-
-3. SAFETY STATUS:
-   - If EXPIRED: Clearly say it's expired and NOT safe to use.
-   - If NOT EXPIRED: Say it's fine to use. Don't over-warn.
-     e.g. "You can take this — it's a very common medicine."
-   - If expiry date seems wrong or OCR misread it, say so honestly.
-
-4. SIDE EFFECTS TO KNOW: List ALL relevant side effects from the 
-   knowledge base — be thorough here. Don't just say "a few risks."
-   Include both common and rare ones in simple language.
-   Also mention: if someone has diabetes / kidney disease / liver 
-   disease / heart problems / is pregnant — should they be careful?
-
-5. STORAGE TIP: Simple practical advice for storing at home.
-
-6. ACTION FOR {user_name}: 
-   - If safe: "You can take this for [use]. If you have [condition], 
-     check with your doctor first."
-   - If expired: "Please don't use this — dispose of it safely."
-   - Always mention when a doctor should be consulted.
-
-Tone rules:
-- Talk TO {user_name} directly, mention their name naturally once or twice
-- DO NOT repeat expiry warnings more than once
-- DO NOT be preachy or over-cautious for non-expired medicines  
-- DO NOT recommend specific dosages
-- Be like a smart friend who knows medicine — helpful, clear, honest
-- Max 280 words
-""")
-
-        chain    = prompt | self.llm
+        prompt = ChatPromptTemplate.from_template(system)
+        chain  = prompt | self.llm
         response = chain.invoke({
-            "user_name":     user,
-            "context":       context,
-            "log_summary":   log_summary,
-            "ocr_combined":  ocr_combined,
-            "expiry_status": expiry_status,
-            "warnings":      "\n".join(warnings) if warnings else "None",
+            "user_name":       user,
+            "context":         context,
+            "patient_context": patient_context,
+            "ocr_combined":    ocr_combined,
+            "expiry_status":   expiry_status,
+            "warnings":        "\n".join(warnings) if warnings else "None",
+            "brands_hint":     INDIAN_BRANDS_HINT,
         })
 
         report = response.content
-
-        medicine_name = "Unknown"
-        for line in report.splitlines():
-            if "MEDICINE NAME" in line.upper() and ":" in line:
-                medicine_name = line.split(":", 1)[-1].strip()
-                break
-
-        self.add_to_log(medicine_name, expiry_status, report, user)
         self.chat_history.append(AIMessage(content=report))
-
         return report
 
     # ── Chat ──────────────────────────────────────────────────
 
-    def chat(self, user_message: str, user_name: str = "") -> str:
-
+    def chat(self, user_message: str, user_name: str = "",
+             user_context: str = "") -> str:
         if user_name:
             self.current_user = user_name
         user = self.current_user
 
-        context     = self._retrieve_context(user_message, k=5)
-        log_summary = self.get_log_summary()
+        context = self._retrieve_context(user_message, k=5)
+
+        patient_context = user_context if user_context else (
+            "No health profile on record for this patient."
+        )
 
         history_str = ""
         for msg in self.chat_history[-8:]:
@@ -278,53 +250,37 @@ Tone rules:
             elif isinstance(msg, AIMessage):
                 history_str += f"MedGuard AI: {msg.content}\n"
 
-        prompt = ChatPromptTemplate.from_template("""
-You are MedGuard AI — a helpful, friendly medicine safety chatbot talking with {user_name}.
-You speak like a knowledgeable friend, not a robot or a warning label.
+        system = (
+            "You are MedGuard AI — a helpful, direct medicine safety assistant "
+            "talking with {user_name}. You speak like a knowledgeable friend.\n\n"
+            "INDIAN BRAND NAMES REFERENCE:\n{brands_hint}\n\n"
+            "=== KNOWLEDGE BASE ===\n{context}\n\n"
+            "=== PATIENT HEALTH PROFILE & SCAN HISTORY ===\n{patient_context}\n\n"
+            "=== CONVERSATION SO FAR ===\n{history}\n\n"
+            "{user_name}: {question}\n\n"
+            "Rules:\n"
+            "- Answer directly and helpfully\n"
+            "- Check patient profile for conditions, allergies, current medicines\n"
+            "- Flag relevant interactions naturally in your answer\n"
+            "- If medicine is NOT expired — say it is fine to use. Stop warning.\n"
+            "- List ALL side effects if asked\n"
+            "- Say 'consult your doctor' maximum ONCE per response\n"
+            "- NEVER show raw OCR text or technical extraction details\n"
+            "- Under 180 words unless listing side effects\n"
+            "- Sound like a person, not a disclaimer"
+        )
 
-Knowledge source: Davis Drug Guide for Nurses (11th ed.) + Indian medicine database.
-Always use plain English. Use Indian brand names where possible.
-
-=== KNOWLEDGE BASE ===
-{context}
-
-=== {user_name}'s SCAN HISTORY ===
-{log_summary}
-
-=== CONVERSATION SO FAR ===
-{history}
-
-{user_name}: {question}
-
-How to respond:
-- Be natural and conversational — like texting a knowledgeable friend
-- Answer the actual question asked, directly and helpfully
-- If they ask what the knowledge base contains — tell them specifically
-  what medicines and topics are covered
-- If they ask about a medicine's side effects — list ALL of them properly
-- If they correct you (e.g. "the expiry is actually 2026") — acknowledge
-  it, update your understanding, and give appropriate advice
-- If a medicine is NOT expired — say it's okay to use, don't keep warning
-- If someone has a health condition (diabetes, kidney issues, etc.) —
-  mention relevant precautions naturally, not as a lecture
-- Reference their scan history when it's relevant and helpful
-- Do NOT give specific dosage advice
-- Do NOT repeat the same warning over and over
-- If you don't know something — say so honestly
-- Keep it under 180 words unless a detailed list is needed
-- Sound like a person, not a medical disclaimer
-""")
-
+        prompt   = ChatPromptTemplate.from_template(system)
         chain    = prompt | self.llm
         response = chain.invoke({
-            "user_name":   user,
-            "context":     context,
-            "log_summary": log_summary,
-            "history":     history_str,
-            "question":    user_message,
+            "user_name":       user,
+            "context":         context,
+            "patient_context": patient_context,
+            "history":         history_str,
+            "question":        user_message,
+            "brands_hint":     INDIAN_BRANDS_HINT,
         })
 
         self.chat_history.append(HumanMessage(content=user_message))
         self.chat_history.append(AIMessage(content=response.content))
-
         return response.content

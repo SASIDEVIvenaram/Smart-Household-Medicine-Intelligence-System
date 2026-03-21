@@ -1,5 +1,8 @@
 myenv/
 __pycache__/
 *.pyc
-medicine_log.json
 .env
+
+shmis.db
+scanned_images/
+*.db

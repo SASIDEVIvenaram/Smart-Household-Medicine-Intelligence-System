@@ -1,549 +1,452 @@
-# app.py
-# MedGuard AI — Full Width UI, Fixed Markdown, No Gaps
-# Run: streamlit run app.py
-
+from dotenv import load_dotenv
+load_dotenv()
 import streamlit as st
-import requests
-from PIL import Image
-import io
+import os
 from datetime import datetime
+from PIL import Image
 
-API_BASE = "http://localhost:8000"
+# ── Internal modules ──────────────────────────
+from database import (
+    init_db, save_scan, get_user_scans,
+    get_scan_by_id, save_chat_message,
+    get_chat_history, build_user_context_for_llm,
+    get_profile
+)
+from auth import init_session, is_logged_in, logout, show_auth_page
+from med_profile import show_profile_page, show_profile_summary
+from pillguide import show_pill_guide_page
 
+# ── ML / pipeline ─────────────────────────────
+try:
+    from pipeline import run_pipeline
+    PIPELINE_AVAILABLE = True
+except ImportError:
+    PIPELINE_AVAILABLE = False
+
+# ── LLM for scan chat ─────────────────────────
+try:
+    from langchain_groq import ChatGroq
+    from langchain.schema import SystemMessage, HumanMessage
+    GROQ_AVAILABLE = True
+except ImportError:
+    GROQ_AVAILABLE = False
+
+# ─────────────────────────────────────────────
+#  Page config
+# ─────────────────────────────────────────────
 st.set_page_config(
     page_title="MedGuard AI",
     page_icon="💊",
-    layout="wide",          # FULL SCREEN
-    initial_sidebar_state="collapsed",
+    layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-# ─────────────────────────────────────────────────────────────
-# CSS
-# ─────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────
+#  Global CSS
+# ─────────────────────────────────────────────
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Sora:wght@300;400;600;700&family=DM+Mono:wght@400;500&display=swap');
-
-section[data-testid="stSidebar"] { display: none !important; }
-#MainMenu, footer, header { visibility: hidden; }
-
-html, body, [class*="css"] {
-    font-family: 'Sora', sans-serif;
-    background-color: #0a0c10;
-    color: #e2e8f0;
-}
-
-/* Full width, minimal padding */
-.block-container {
-    max-width: 100% !important;
-    padding: 1.5rem 3rem 4rem 3rem !important;
-}
-
-/* Header */
-.app-header {
-    padding: 1.5rem 0 1rem 0;
-}
-.app-header h1 {
-    font-size: 1.9rem;
-    font-weight: 700;
-    color: #00e5c0;
-    margin: 0;
-}
-.app-header .sub {
-    color: #475569;
-    font-size: 0.8rem;
-    margin-top: 0.3rem;
-    font-family: 'DM Mono', monospace;
-}
-.app-header .greeting {
-    color: #94a3b8;
-    font-size: 0.95rem;
-    margin-top: 0.4rem;
-    font-weight: 600;
-}
-
-/* Status banners */
-.status-safe    { background:#0d2e1a; border-left:4px solid #00e5c0; padding:0.8rem 1.2rem; border-radius:10px; color:#00e5c0; font-weight:600; margin:0.6rem 0; }
-.status-expired { background:#2e0d0d; border-left:4px solid #ff4d6d; padding:0.8rem 1.2rem; border-radius:10px; color:#ff4d6d; font-weight:600; margin:0.6rem 0; }
-.status-warning { background:#2e1f00; border-left:4px solid #ffb347; padding:0.8rem 1.2rem; border-radius:10px; color:#ffb347; font-weight:600; margin:0.6rem 0; }
-.status-unknown { background:#111827;  border-left:4px solid #475569; padding:0.8rem 1.2rem; border-radius:10px; color:#94a3b8; font-weight:600; margin:0.6rem 0; }
-
-/* Metric cards */
-.metrics-row {
-    display: flex;
-    gap: 0.75rem;
-    margin: 0.75rem 0;
-}
-.metric-box {
-    flex: 1;
-    background: #111827;
-    border: 1px solid #1e2535;
-    border-radius: 12px;
-    padding: 0.85rem 1rem;
-}
-.metric-box .val { font-size: 0.95rem; font-weight: 700; color: #e2e8f0; }
-.metric-box .lbl { font-size: 0.62rem; color: #475569; font-family: 'DM Mono', monospace; text-transform: uppercase; letter-spacing: 1px; margin-top: 0.2rem; }
-
-/* Section label */
-.sec-label {
-    font-family: 'DM Mono', monospace;
-    font-size: 0.65rem;
-    text-transform: uppercase;
-    letter-spacing: 2px;
-    color: #334155;
-    margin: 1.2rem 0 0.4rem 0;
-}
-
-/* Warning pills */
-.warn-pill {
-    background: rgba(255,179,71,0.07);
-    border-left: 3px solid #ffb347;
-    border-radius: 0 8px 8px 0;
-    padding: 0.5rem 1rem;
-    margin: 0.25rem 0;
-    color: #ffd580;
-    font-size: 0.85rem;
-    line-height: 1.5;
-}
-
-/* Report — use st.markdown natively, no custom box needed */
-.report-text {
-    background: #0f1929;
-    border: 1px solid #1e3a5f;
-    border-radius: 12px;
-    padding: 1.2rem 1.5rem;
-    font-size: 0.9rem;
-    line-height: 1.75;
-    color: #cbd5e1;
-}
-
-/* Chat bubbles */
-.chat-you {
-    background: rgba(0,229,192,0.07);
-    border: 1px solid rgba(0,229,192,0.18);
-    border-radius: 14px 14px 4px 14px;
-    padding: 0.7rem 1rem;
-    margin: 0.3rem 0;
-    color: #e2e8f0;
-    font-size: 0.9rem;
-    line-height: 1.6;
-}
-.chat-ai {
-    background: #111827;
-    border: 1px solid #1e2535;
-    border-radius: 4px 14px 14px 14px;
-    padding: 0.7rem 1rem;
-    margin: 0.3rem 0;
-    color: #cbd5e1;
-    font-size: 0.9rem;
-    line-height: 1.6;
-}
-.chat-lbl {
-    font-family: 'DM Mono', monospace;
-    font-size: 0.6rem;
-    text-transform: uppercase;
-    letter-spacing: 1.5px;
-    color: #334155;
-    margin-bottom: 0.1rem;
-    margin-top: 0.5rem;
-}
-
-/* Divider */
-.divider { border: none; border-top: 1px solid #1e2535; margin: 1.5rem 0; }
-
-/* Welcome box */
-.welcome-box {
-    background: #111827;
-    border: 1px solid #1e3a5f;
-    border-radius: 20px;
-    padding: 3rem 2rem;
-    text-align: center;
-    max-width: 480px;
-    margin: 4rem auto;
-}
-.welcome-box h2 { color: #00e5c0; font-size: 1.5rem; margin-bottom: 0.4rem; }
-.welcome-box p  { color: #64748b; font-size: 0.88rem; }
-
-/* Buttons */
-.stButton > button {
-    background: linear-gradient(135deg, #00e5c0, #00b89c) !important;
-    color: #0a0c10 !important;
-    border: none !important;
-    border-radius: 10px !important;
-    font-weight: 700 !important;
-    font-family: 'Sora', sans-serif !important;
-}
-.stButton > button:hover {
-    box-shadow: 0 4px 16px rgba(0,229,192,0.25) !important;
-    transform: translateY(-1px) !important;
-}
+    .block-container { padding-top: 1.5rem; }
+    .stButton > button { border-radius: 8px; }
+    .status-safe     { color: #1a7a4a; font-weight: 600; }
+    .status-expired  { color: #c0392b; font-weight: 600; }
+    .status-warning  { color: #d68910; font-weight: 600; }
+    .status-unknown  { color: #7f8c8d; font-weight: 600; }
+    .scan-card       { border: 1px solid #e0e0e0; border-radius: 10px;
+                       padding: 1rem; margin-bottom: 0.75rem; }
+    .profile-badge   { background: #f0f4ff; border-radius: 8px;
+                       padding: 0.4rem 0.75rem; font-size: 0.85rem; }
+    /* Fix tab text visibility in dark mode */
+    .stTabs [data-baseweb="tab"] { color: #ffffff !important; }
+    .stTabs [data-baseweb="tab"][aria-selected="true"] {
+        color: #ff4b4b !important; font-weight: 600;
+    }
+    .stTabs [data-baseweb="tab-list"] { background-color: transparent; }
 </style>
 """, unsafe_allow_html=True)
 
-# ─────────────────────────────────────────────────────────────
-# Session state
-# ─────────────────────────────────────────────────────────────
-for k, v in [
-    ("user_name", None),
-    ("chat_messages", []),
-    ("last_result", None),
-    ("scan_history", []),
-    ("page", "scan"),
-]:
-    if k not in st.session_state:
-        st.session_state[k] = v
+# ─────────────────────────────────────────────
+#  Bootstrap
+# ─────────────────────────────────────────────
+init_db()
+init_session()
 
-# ─────────────────────────────────────────────────────────────
-# Helpers
-# ─────────────────────────────────────────────────────────────
-def api_analyze(image_bytes, filename):
-    try:
-        resp = requests.post(
-            f"{API_BASE}/analyze",
-            files={"file": (filename, image_bytes, "image/jpeg")},
-            timeout=300,
-        )
-        if resp.status_code == 200:
-            return resp.json()
-        st.error(f"API error {resp.status_code}: {resp.json().get('detail', resp.text)}")
-    except requests.exceptions.ConnectionError:
-        st.error("❌ Cannot connect to API. Run: `uvicorn main:app --port 8000`")
-    except requests.exceptions.ReadTimeout:
-        st.error("⏱️ Timed out — model still loading. Try again in 30 seconds.")
-    return None
-
-def api_chat(message, user_name):
-    try:
-        resp = requests.post(
-            f"{API_BASE}/chat",
-            json={"message": message, "user_name": user_name},
-            timeout=60,
-        )
-        if resp.status_code == 200:
-            return resp.json()["reply"]
-        st.error(f"Chat error: {resp.json().get('detail','')}")
-    except requests.exceptions.ConnectionError:
-        st.error("❌ Cannot connect to API.")
-    return None
-
-def api_history():
-    try:
-        resp = requests.get(f"{API_BASE}/history", timeout=30)
-        if resp.status_code == 200:
-            return resp.json().get("log", [])
-    except Exception:
-        pass
-    return []
-
-def status_cls(s):
-    s = (s or "").upper()
-    if "EXPIRED" in s:   return "status-expired"
-    if "EXPIRING" in s:  return "status-warning"
-    if "SAFE" in s:      return "status-safe"
-    return "status-unknown"
-
-def render_report(text):
-    """Render AI report as clean markdown — no raw HTML, no gaps."""
-    # Strip leading/trailing whitespace per line, remove excess blank lines
-    lines = text.split("\n")
-    cleaned = []
-    prev_blank = False
-    for line in lines:
-        stripped = line.strip()
-        is_blank = stripped == ""
-        if is_blank and prev_blank:
-            continue  # remove double blank lines
-        cleaned.append(stripped)
-        prev_blank = is_blank
-    return "\n".join(cleaned)
-
-def render_chat_message(text):
-    """Clean chat message — preserve markdown bold/italic."""
-    return text.strip()
-
-# ─────────────────────────────────────────────────────────────
-# NAME ENTRY SCREEN
-# ─────────────────────────────────────────────────────────────
-if not st.session_state.user_name:
-    st.markdown("""
-    <div class="app-header">
-        <h1>💊 MedGuard AI</h1>
-        <div class="sub">Smart Household Medicine Intelligence System</div>
-    </div>""", unsafe_allow_html=True)
-
-    st.markdown("""
-    <div class="welcome-box">
-        <h2>👋 Welcome!</h2>
-        <p>Enter your name so I can personalize your medicine safety experience.</p>
-    </div>""", unsafe_allow_html=True)
-
-    col_a, col_b, col_c = st.columns([2, 2, 2])
-    with col_b:
-        name_input = st.text_input("Your name", placeholder="e.g. Sasidevi",
-                                   label_visibility="collapsed")
-        if st.button("Get Started →", use_container_width=True):
-            if name_input.strip():
-                st.session_state.user_name = name_input.strip()
-                st.session_state.chat_messages = [{
-                    "role": "ai",
-                    "content": (
-                        f"Hi {name_input.strip()}! 👋 I'm MedGuard AI. "
-                        "Scan a medicine and I'll check if it's safe to use. "
-                        "You can also ask me anything about medicines!"
-                    )
-                }]
-                st.rerun()
-            else:
-                st.warning("Please enter your name.")
+# ─────────────────────────────────────────────
+#  Auth gate
+# ─────────────────────────────────────────────
+if not is_logged_in():
+    show_auth_page()
     st.stop()
 
-# ─────────────────────────────────────────────────────────────
-# HEADER
-# ─────────────────────────────────────────────────────────────
-name = st.session_state.user_name
-hour = datetime.now().hour
-greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
+# ─────────────────────────────────────────────
+#  Sidebar
+# ─────────────────────────────────────────────
+user_id   = st.session_state["user_id"]
+username  = st.session_state["username"]
+profile   = get_profile(user_id)
+disp_name = profile["name"] if profile else username
 
-st.markdown(f"""
-<div class="app-header">
-    <h1>💊 MedGuard AI</h1>
-    <div class="greeting">{greeting}, {name}! 👤</div>
-</div>""", unsafe_allow_html=True)
+with st.sidebar:
+    st.markdown("### 💊 MedGuard AI")
+    st.markdown(f"**{disp_name}**")
+    st.caption(f"@{username}")
+    st.markdown("---")
 
-# ─────────────────────────────────────────────────────────────
-# NAV
-# ─────────────────────────────────────────────────────────────
-col_n1, col_n2, col_n3, col_spacer = st.columns([1.2, 1.2, 0.8, 6])
-with col_n1:
-    if st.button("🔬 Scan Medicine", use_container_width=True):
-        st.session_state.page = "scan"
+    pages = {
+        "scan":       "🔬  Scan Medicine",
+        "history":    "📋  Scan History",
+        "pill_guide": "💡  Medicine Guide",
+        "profile":    "👤  My Profile",
+    }
+    for page_key, page_label in pages.items():
+        is_active = st.session_state.get("current_page") == page_key
+        if st.button(
+            page_label,
+            key=f"nav_{page_key}",
+            type="primary" if is_active else "secondary",
+        ):
+            st.session_state["current_page"]    = page_key
+            st.session_state["current_scan_id"] = None
+            st.rerun()
+
+    st.markdown("---")
+
+    if profile:
+        st.markdown("**Health snapshot**")
+        if profile["conditions"]:
+            st.caption("Conditions: " + ", ".join(profile["conditions"][:2]) +
+                       (f" +{len(profile['conditions'])-2} more"
+                        if len(profile["conditions"]) > 2 else ""))
+        if profile["allergies"]:
+            st.caption("Allergies: " + ", ".join(profile["allergies"][:2]))
+        if profile["medicines"]:
+            st.caption(f"Medicines: {len(profile['medicines'])} on record")
+    else:
+        st.caption("⚠️ Health profile not set up.")
+        if st.button("Set up now", key="sidebar_setup"):
+            st.session_state["current_page"] = "profile_setup"
+            st.rerun()
+
+    st.markdown("---")
+    if st.button("🚪  Sign out", key="logout_btn"):
+        logout()
         st.rerun()
-with col_n2:
-    if st.button("📋 Scan History", use_container_width=True):
-        st.session_state.page = "history"
-        st.rerun()
-with col_n3:
-    if st.button("🚪 Logout", use_container_width=True):
-        for k in ["user_name", "last_result", "scan_history"]:
-            st.session_state[k] = None if k != "scan_history" else []
-        st.session_state.chat_messages = []
-        st.session_state.page = "scan"
-        st.rerun()
 
-st.markdown('<hr class="divider">', unsafe_allow_html=True)
 
-# ─────────────────────────────────────────────────────────────
-# PAGE: SCAN
-# ─────────────────────────────────────────────────────────────
-if st.session_state.page == "scan":
+# ─────────────────────────────────────────────
+#  Helper: status badge
+# ─────────────────────────────────────────────
+def _status_badge(status: str) -> str:
+    s = (status or "").lower()
+    if "safe" in s:
+        return f'<span class="status-safe">✅ {status}</span>'
+    elif "expired" in s:
+        return f'<span class="status-expired">❌ {status}</span>'
+    elif "warning" in s or "caution" in s:
+        return f'<span class="status-warning">⚠️ {status}</span>'
+    else:
+        return f'<span class="status-unknown">ℹ️ {status}</span>'
+
+
+# ─────────────────────────────────────────────
+#  Helper: LLM chat for a scan
+# ─────────────────────────────────────────────
+def _get_scan_llm():
+    api_key = os.environ.get("GROQ_API_KEY", "")
+    if not api_key or not GROQ_AVAILABLE:
+        return None
+    return ChatGroq(
+        model="llama-3.3-70b-versatile",
+        groq_api_key=api_key,
+        temperature=0.3,
+        max_tokens=1024,
+    )
+
+
+def _scan_chat_response(user_message: str, scan: dict, user_id: int) -> str:
+    llm = _get_scan_llm()
+    if llm is None:
+        return "AI is unavailable. Please check your GROQ_API_KEY."
+
+    user_context = build_user_context_for_llm(user_id)
+
+    system_prompt = (
+        "You are MedGuard AI, a direct and helpful medicine safety assistant.\n"
+        "Answer the patient's question clearly — like a knowledgeable friend, not a disclaimer.\n\n"
+        f"Patient health profile and history:\n{user_context}\n\n"
+        f"Scanned medicine details:\n"
+        f"- Safety status: {scan.get('safety_status', 'N/A')}\n"
+        f"- AI safety report: {scan.get('ai_report', 'N/A')}\n\n"
+        "Rules:\n"
+        "- Be direct and give real, useful information\n"
+        "- Consider the patient's conditions, allergies, and current medicines\n"
+        "- Say 'consult your doctor' maximum ONCE per response\n"
+        "- If medicine is not expired, say it is fine to use\n"
+        "- Never show raw OCR text or technical details to the user\n"
+        "- Keep under 200 words unless listing side effects"
+    )
+
+    try:
+        response = llm.invoke([
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=user_message)
+        ])
+        return response.content
+    except Exception as e:
+        return f"Error contacting AI: {str(e)}"
+
+
+# ─────────────────────────────────────────────
+#  PAGE: Scan
+# ─────────────────────────────────────────────
+def show_scan_page():
+    st.markdown("## 🔬 Scan a Medicine")
+    st.markdown("Upload a photo of your medicine strip or packet to check its safety.")
+
+    if not PIPELINE_AVAILABLE:
+        st.error(
+            "The scanning pipeline could not be loaded. "
+            "Make sure `pipeline.py` and all dependencies are installed."
+        )
+        return
 
     uploaded = st.file_uploader(
-        "Upload medicine strip, bottle or packaging — JPG · PNG · WEBP",
+        "Upload medicine image",
         type=["jpg", "jpeg", "png", "webp"],
-        label_visibility="visible",
+        key="scan_uploader",
+        help="Take a clear photo of the medicine strip, showing the label and expiry date."
     )
 
     if uploaded:
-        img_bytes = uploaded.getvalue()
-        img = Image.open(io.BytesIO(img_bytes))
+        col1, col2 = st.columns([1, 2])
+        with col1:
+            img = Image.open(uploaded)
+            st.image(img, caption="Uploaded image", use_column_width=True)
 
-        # Two column layout: image left, results right
-        col_left, col_right = st.columns([1, 1.6], gap="large")
+        with col2:
+            st.markdown("**File:** " + uploaded.name)
+            st.markdown(f"**Size:** {uploaded.size // 1024} KB")
 
-        with col_left:
-            st.markdown('<div class="sec-label">📸 Uploaded Image</div>', unsafe_allow_html=True)
-            st.image(img, use_column_width=True, caption=uploaded.name)
-            analyse_clicked = st.button("🚀 Analyse Medicine", use_container_width=True)
+            if st.button("Run Safety Scan", type="primary", key="run_scan_btn"):
+                img_dir = "scanned_images"
+                os.makedirs(img_dir, exist_ok=True)
+                ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
+                img_path = os.path.join(img_dir, f"user{user_id}_{ts}_{uploaded.name}")
+                with open(img_path, "wb") as f:
+                    f.write(uploaded.getbuffer())
 
-        with col_right:
-            st.markdown('<div class="sec-label">📊 Analysis Result</div>', unsafe_allow_html=True)
+                with st.spinner("Scanning... extracting text and checking safety..."):
+                    try:
+                        result = run_pipeline(
+                            img_path,
+                            user_name=disp_name,
+                            user_context=build_user_context_for_llm(user_id)
+                        )
+                    except Exception as e:
+                        st.error(f"Pipeline error: {str(e)}")
+                        return
 
-            if analyse_clicked:
-                with st.spinner(f"Analysing for {name}…"):
-                    result = api_analyze(img_bytes, uploaded.name)
-                    if result:
-                        st.session_state.last_result = result
-                        st.session_state.scan_history.append({
-                            "result": result,
-                            "image_bytes": img_bytes,
-                            "filename": uploaded.name,
-                            "scanned_at": datetime.now().strftime("%d %b %Y, %H:%M"),
-                        })
-                        med = result.get("medicine_name", "Unknown")
-                        exp = result.get("expiry_status", "")
-                        st.session_state.chat_messages.append({
-                            "role": "ai",
-                            "content": (
-                                f"✅ I just analysed **{med}** for you, {name}! "
-                                f"Expiry: **{exp}**. "
-                                "Ask me anything about this medicine below."
-                            )
-                        })
+                ocr_text      = result.get("ocr_text", "")
+                safety_status = result.get("safety_status", "Unknown")
+                ai_report     = result.get("ai_report", "")
 
-            result = st.session_state.last_result
-            if result is None:
-                st.info("Click **Analyse Medicine** to see results here.")
-            else:
-                # Expiry status
-                st.markdown(
-                    f'<div class="{status_cls(result["expiry_status"])}">'
-                    f'⏰ {result["expiry_status"]}</div>',
-                    unsafe_allow_html=True,
+                scan_id = save_scan(
+                    user_id=user_id,
+                    image_path=img_path,
+                    ocr_text=ocr_text,
+                    safety_status=safety_status,
+                    ai_report=ai_report
                 )
 
-                # Metrics
-                risk = result.get("risk_level", "UNKNOWN")
-                rc = {"HIGH": "#ff4d6d", "MEDIUM": "#ffb347", "LOW": "#00e5c0"}.get(risk, "#94a3b8")
-                st.markdown(f"""
-                <div class="metrics-row">
-                    <div class="metric-box">
-                        <div class="val">{result.get("medicine_name","Unknown")}</div>
-                        <div class="lbl">💊 Medicine</div>
-                    </div>
-                    <div class="metric-box">
-                        <div class="val" style="color:{rc}">{risk}</div>
-                        <div class="lbl">⚠️ Risk Level</div>
-                    </div>
-                    <div class="metric-box">
-                        <div class="val">{result.get("expiry_date") or "Not detected"}</div>
-                        <div class="lbl">📅 Expiry Date</div>
-                    </div>
-                </div>""", unsafe_allow_html=True)
-
-                # Warnings
-                if result.get("safety_warnings"):
-                    st.markdown('<div class="sec-label">🛡️ Safety Warnings</div>',
-                                unsafe_allow_html=True)
-                    for w in result["safety_warnings"]:
-                        st.markdown(f'<div class="warn-pill">⚠️ {w}</div>',
-                                    unsafe_allow_html=True)
-
-                # AI Report — rendered as proper markdown (bold, italic work)
-                st.markdown('<div class="sec-label">🤖 AI Safety Report</div>',
-                            unsafe_allow_html=True)
-                with st.container():
-                    st.markdown(
-                        render_report(result["ai_report"]),
-                        unsafe_allow_html=False,   # native markdown rendering
-                    )
-
-                with st.expander("🔍 Raw OCR Text"):
-                    st.code(result.get("extracted_text", ""), language="text")
-
-        # ── CHAT — full width below both columns ──
-        if st.session_state.last_result:
-            st.markdown('<hr class="divider">', unsafe_allow_html=True)
-            st.markdown(f"### 💬 Ask AI About This Medicine")
-            st.caption(f"Ask me anything, {name} — I remember everything you've scanned.")
-
-            # Chat messages
-            for msg in st.session_state.chat_messages:
-                if msg["role"] == "user":
-                    st.markdown('<div class="chat-lbl">You</div>', unsafe_allow_html=True)
-                    # Use st.markdown for native bold/italic rendering
-                    st.markdown(
-                        f'<div class="chat-you">{render_chat_message(msg["content"])}</div>',
-                        unsafe_allow_html=True,
-                    )
-                else:
-                    st.markdown('<div class="chat-lbl">MedGuard AI</div>',
-                                unsafe_allow_html=True)
-                    # Render AI messages with proper markdown
-                    st.markdown(render_chat_message(msg["content"]))
-
-            # Input
-            user_msg = st.chat_input(
-                f"Ask about {st.session_state.last_result.get('medicine_name','this medicine')}…"
-            )
-            if user_msg:
-                st.session_state.chat_messages.append({"role": "user", "content": user_msg})
-                with st.spinner("Thinking…"):
-                    reply = api_chat(user_msg, name)
-                if reply:
-                    st.session_state.chat_messages.append({"role": "ai", "content": reply})
+                st.session_state["current_scan_id"] = scan_id
+                st.session_state["chat_messages"]   = []
                 st.rerun()
 
-            if len(st.session_state.chat_messages) > 1:
-                if st.button("🗑️ Clear Chat", use_container_width=False):
-                    st.session_state.chat_messages = [{
-                        "role": "ai",
-                        "content": f"Chat cleared! What would you like to know, {name}?"
-                    }]
+    # ── Show scan result ──────────────────────
+    scan_id = st.session_state.get("current_scan_id")
+    if scan_id:
+        scan = get_scan_by_id(scan_id, user_id)
+        if not scan:
+            return
+
+        st.markdown("---")
+        st.markdown("### Scan Result")
+
+        col1, col2 = st.columns([1, 2])
+        with col1:
+            if scan["image_path"] and os.path.exists(scan["image_path"]):
+                st.image(scan["image_path"], use_column_width=True)
+
+        with col2:
+            st.markdown("**Safety status:**")
+            st.markdown(_status_badge(scan["safety_status"]), unsafe_allow_html=True)
+            st.markdown("")
+            with st.expander("🤖 AI Safety Report", expanded=True):
+                st.markdown(scan["ai_report"] or "No AI report generated.")
+
+        # ── Post-scan chat ────────────────────
+        st.markdown("---")
+        st.markdown("#### 💬 Ask about this scan")
+        st.caption(
+            "Ask anything about this medicine — storage, dosage, interactions with "
+            "your conditions, what to do if it's expired, etc."
+        )
+
+        db_history = get_chat_history(scan_id, user_id)
+        if not st.session_state.get("chat_messages"):
+            st.session_state["chat_messages"] = [
+                {"role": m["role"], "content": m["message"]}
+                for m in db_history
+            ]
+
+        for msg in st.session_state["chat_messages"]:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+
+        user_q = st.chat_input("Ask about this medicine...")
+        if user_q:
+            st.session_state["chat_messages"].append({"role": "user", "content": user_q})
+            save_chat_message(scan_id, user_id, "user", user_q)
+
+            with st.chat_message("user"):
+                st.markdown(user_q)
+
+            with st.chat_message("assistant"):
+                with st.spinner("Thinking..."):
+                    answer = _scan_chat_response(user_q, scan, user_id)
+                st.markdown(answer)
+
+            st.session_state["chat_messages"].append({"role": "assistant", "content": answer})
+            save_chat_message(scan_id, user_id, "assistant", answer)
+
+
+# ─────────────────────────────────────────────
+#  PAGE: Scan History
+# ─────────────────────────────────────────────
+def show_history_page():
+    st.markdown("## 📋 Scan History")
+    st.caption(f"Showing scans for **{disp_name}** only.")
+
+    scans = get_user_scans(user_id)
+
+    if not scans:
+        st.info("No scans yet. Go to **Scan Medicine** to analyse your first medicine.")
+        return
+
+    st.markdown(f"**{len(scans)} scan(s) on record**")
+    st.markdown("")
+
+    for scan in scans:
+        with st.container(border=True):
+            col1, col2, col3 = st.columns([1, 4, 1])
+
+            with col1:
+                if scan["image_path"] and os.path.exists(scan["image_path"]):
+                    st.image(scan["image_path"], use_column_width=True)
+                else:
+                    st.markdown("🖼️")
+
+            with col2:
+                date_str = scan["scanned_at"][:16].replace("T", " at ")
+                st.markdown(f"**Scanned:** {date_str}")
+                st.markdown(_status_badge(scan["safety_status"]), unsafe_allow_html=True)
+                # Show first line of AI report as preview (not raw OCR)
+                if scan["ai_report"]:
+                    first_line = scan["ai_report"].split("\n")[0][:100]
+                    st.caption(first_line)
+
+            with col3:
+                if st.button("View", key=f"view_scan_{scan['id']}"):
+                    st.session_state["current_scan_id"] = scan["id"]
+                    st.session_state["chat_messages"]   = []
+                    st.session_state["current_page"]    = "scan_detail"
                     st.rerun()
 
-    else:
-        # Empty state
-        st.markdown("""
-        <div style="background:#111827;border:1px solid #1e2535;border-radius:16px;
-                    padding:3rem 2rem;text-align:center;margin-top:1rem;">
-            <div style="font-size:3rem;margin-bottom:1rem;">💊</div>
-            <div style="color:#475569;font-size:0.9rem;line-height:2.2;">
-                Upload a medicine image above to get started.<br>
-                Supports strips · bottles · packaging<br>
-                JPG · PNG · WEBP · max 15 MB
-            </div>
-        </div>""", unsafe_allow_html=True)
+    # ── Detail view ───────────────────────────
+    if st.session_state.get("current_page") == "scan_detail":
+        scan_id = st.session_state.get("current_scan_id")
+        scan    = get_scan_by_id(scan_id, user_id)
+        if not scan:
+            return
 
-# ─────────────────────────────────────────────────────────────
-# PAGE: HISTORY
-# ─────────────────────────────────────────────────────────────
-elif st.session_state.page == "history":
-    st.markdown("### 📋 Scan History")
+        st.markdown("---")
+        st.markdown("### Scan Detail")
 
-    local   = list(reversed(st.session_state.scan_history))
-    api_log = list(reversed(api_history()))
+        if st.button("← Back to history", key="back_to_history"):
+            st.session_state["current_page"]    = "history"
+            st.session_state["current_scan_id"] = None
+            st.rerun()
 
-    if not local and not api_log:
-        st.info("No medicines scanned yet. Go to **Scan Medicine** to start.")
-    else:
-        if local:
-            st.success(f"**{len(local)}** scan(s) this session")
-            for entry in local:
-                result = entry["result"]
-                risk = result.get("risk_level", "UNKNOWN")
-                rc   = {"HIGH": "#ff4d6d", "MEDIUM": "#ffb347",
-                        "LOW": "#00e5c0"}.get(risk, "#94a3b8")
-                med  = result.get("medicine_name", "Unknown")
-                exp  = result.get("expiry_status", "")
+        col1, col2 = st.columns([1, 2])
+        with col1:
+            if scan["image_path"] and os.path.exists(scan["image_path"]):
+                st.image(scan["image_path"], use_column_width=True)
 
-                col_img, col_info = st.columns([1, 3], gap="medium")
-                with col_img:
-                    st.image(Image.open(io.BytesIO(entry["image_bytes"])),
-                             use_column_width=True)
-                with col_info:
-                    st.markdown(f"**💊 {med}**")
-                    st.markdown(
-                        f'<div class="{status_cls(exp)}" style="padding:0.5rem 0.8rem;font-size:0.85rem;">{exp}</div>',
-                        unsafe_allow_html=True,
-                    )
-                    st.markdown(
-                        f"Risk: <span style='color:{rc};font-weight:700'>{risk}</span>"
-                        f" &nbsp;·&nbsp; Scanned: {entry['scanned_at']}",
-                        unsafe_allow_html=True,
-                    )
-                    with st.expander("📄 Full AI Report"):
-                        st.markdown(render_report(result["ai_report"]))
-                st.markdown("---")
+        with col2:
+            date_str = scan["scanned_at"][:16].replace("T", " at ")
+            st.markdown(f"**Date:** {date_str}")
+            st.markdown("**Status:**")
+            st.markdown(_status_badge(scan["safety_status"]), unsafe_allow_html=True)
+            st.markdown("")
+            with st.expander("🤖 AI Safety Report", expanded=True):
+                st.markdown(scan["ai_report"] or "No report.")
 
-        elif api_log:
-            st.info("Showing server log — images only available for current session.")
-            for entry in api_log:
-                with st.expander(
-                    f"💊 {entry.get('medicine','Unknown')} — {entry.get('date_scanned','')}"
-                ):
-                    st.markdown(
-                        f'<div class="{status_cls(entry.get("expiry",""))}">'
-                        f'{entry.get("expiry","N/A")}</div>',
-                        unsafe_allow_html=True,
-                    )
-                    st.markdown(render_report(entry.get("report", "")))
+        st.markdown("---")
+        st.markdown("#### 💬 Conversation about this scan")
 
-# ─────────────────────────────────────────────────────────────
-# Footer
-# ─────────────────────────────────────────────────────────────
-st.markdown(
-    f'<p style="text-align:center;color:#1e2535;font-size:0.72rem;margin-top:3rem;">'
-    f'MedGuard AI · Saveetha Engineering College · Dept. AI & Data Science · 2026 · {name}'
-    f'</p>',
-    unsafe_allow_html=True,
-)
+        db_history = get_chat_history(scan_id, user_id)
+        if not st.session_state.get("chat_messages"):
+            st.session_state["chat_messages"] = [
+                {"role": m["role"], "content": m["message"]}
+                for m in db_history
+            ]
+
+        if not st.session_state["chat_messages"]:
+            st.caption("No conversation recorded for this scan.")
+        else:
+            for msg in st.session_state["chat_messages"]:
+                with st.chat_message(msg["role"]):
+                    st.markdown(msg["content"])
+
+        user_q = st.chat_input("Ask about this scan...")
+        if user_q:
+            st.session_state["chat_messages"].append({"role": "user", "content": user_q})
+            save_chat_message(scan_id, user_id, "user", user_q)
+            with st.chat_message("user"):
+                st.markdown(user_q)
+            with st.chat_message("assistant"):
+                with st.spinner("Thinking..."):
+                    answer = _scan_chat_response(user_q, scan, user_id)
+                st.markdown(answer)
+            st.session_state["chat_messages"].append({"role": "assistant", "content": answer})
+            save_chat_message(scan_id, user_id, "assistant", answer)
+
+
+# ─────────────────────────────────────────────
+#  PAGE: Profile
+# ─────────────────────────────────────────────
+def show_profile_page_wrapper():
+    tab1, tab2 = st.tabs(["View Profile", "Edit Profile"])
+    with tab1:
+        show_profile_summary(user_id)
+    with tab2:
+        show_profile_page(setup_mode=False)
+
+
+# ─────────────────────────────────────────────
+#  Router
+# ─────────────────────────────────────────────
+current_page = st.session_state.get("current_page", "scan")
+
+if current_page == "profile_setup":
+    show_profile_page(setup_mode=True)
+elif current_page == "scan":
+    show_scan_page()
+elif current_page in ("history", "scan_detail"):
+    show_history_page()
+elif current_page == "pill_guide":
+    show_pill_guide_page()
+elif current_page == "profile":
+    show_profile_page_wrapper()
+else:
+    show_scan_page()
